@@ -1930,7 +1930,7 @@ async function handleApi(req, res, url) {
         price,
         description,
         available: body.available !== false,
-        image: imageUrl || 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85'
+        image: imageUrl || null
       };
 
       menu.push(item);

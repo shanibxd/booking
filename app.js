@@ -10,10 +10,29 @@ const menu = [
   { id:'m9', category:'Beverages', name:'Citrus Spritz', desc:'Blood orange, elderflower, tonic, rosemary, zero proof.', price:340, tags:['Zero proof','Refreshing'], image:'https://images.unsplash.com/photo-1551024709-8f23befc6f87?auto=format&fit=crop&w=900&q=85' },
 ];
 
-const defaultMenuImage = 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85';
+const fallbackMenuImages = [
+  'https://images.unsplash.com/photo-1541014741259-de529411b96a?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1467003909585-2f8a72700288?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1505253716362-afaea1d3d1af?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1519708227418-c8fd9a32b7a2?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1532550907401-a500c9a57435?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1551183053-bf91a1d81141?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1519915028121-7d3463d20b13?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?auto=format&fit=crop&w=900&q=85',
+  'https://images.unsplash.com/photo-1551024709-8f23befc6f87?auto=format&fit=crop&w=900&q=85'
+];
 
-const menuImageFor = item =>
-  item?.image || menu.find(existing => existing.id === item?.id)?.image || defaultMenuImage;
+const stableMenuFallback = (item,index) => {
+  if(Number.isInteger(index)) return fallbackMenuImages[index%fallbackMenuImages.length];
+
+  const key=String(item?.id||item?.name||'menu-item');
+  let hash=0;
+  for(const character of key) hash=(hash*31+character.charCodeAt(0))>>>0;
+  return fallbackMenuImages[hash%fallbackMenuImages.length];
+};
+
+const menuImageFor = (item,index) =>
+  item?.image || menu.find(existing => existing.id === item?.id)?.image || stableMenuFallback(item,index);
 
 const diningTables = ['T-01','T-02','T-03','T-04','T-05','T-06','T-07','T-08'];
 const tableFromUrl = new URLSearchParams(location.search).get('table');
@@ -708,12 +727,12 @@ async function bootstrapCustomerSession(){
       const data=await menuResponse.json();
 
       if(Array.isArray(data.items) && data.items.length){
-        menu.splice(0,menu.length,...data.items.map(item=>({
+        menu.splice(0,menu.length,...data.items.map((item,index)=>({
           ...item,
           desc:item.description||item.desc||'',
           price:Number(item.price||0),
           tags:item.tags||[],
-          image:menuImageFor(item)
+          image:menuImageFor(item,index)
         })));
       }
     }
@@ -1651,10 +1670,10 @@ async function syncAdminMenu(){
       const data=await response.json();
 
       if(Array.isArray(data.items)&&data.items.length){
-        menu.splice(0,menu.length,...data.items.map(item=>({
+        menu.splice(0,menu.length,...data.items.map((item,index)=>({
           ...item,
           desc:item.description||'',
-          image:menuImageFor(item),
+          image:menuImageFor(item,index),
           tags:item.tags||[]
         })));
       }
