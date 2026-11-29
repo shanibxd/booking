@@ -754,7 +754,6 @@ async function handleApi(req, res, url) {
         .from('menu_items')
         .select('id, name, description, price_minor, available, image_url, dietary_labels, menu_categories(name)')
         .eq('restaurant_id', RESTAURANT_ID)
-        .eq('available', true)
         .order('created_at', { ascending: true });
 
       if (error) {
@@ -770,16 +769,16 @@ async function handleApi(req, res, url) {
           price: item.price_minor / 100,
           description: item.description || '',
           image: item.image_url || null,
-          tags: item.dietary_labels || []
+          tags: item.dietary_labels || [],
+          available: item.available !== false
         }))
       });
     }
 
     const { data, error } = await supabase
       .from('menu_items')
-      .select('id, name, price_minor, menu_categories(name)')
-      .eq('restaurant_id', RESTAURANT_ID)
-      .eq('available', true);
+      .select('id, name, price_minor, available, menu_categories(name)')
+      .eq('restaurant_id', RESTAURANT_ID);
 
     if (error) {
       console.error('Supabase menu error:', error);
@@ -790,7 +789,8 @@ async function handleApi(req, res, url) {
       id: item.id,
       name: item.name,
       category: item.menu_categories?.name || 'Uncategorized',
-      price: item.price_minor / 100
+      price: item.price_minor / 100,
+      available: item.available !== false
     }));
 
     return send(res, 200, { items });
@@ -802,11 +802,12 @@ async function handleApi(req, res, url) {
     try {
       const body = await readJson(req);
       const table = String(body.table || '');
-      const qrSecret = String(body.qrSecret || '');
+      let qrSecret = String(body.qrSecret || '');
+      const localDevelopmentSession = !isProduction && !qrSecret;
 
       if (
         !/^T-\d{2}$/.test(table) ||
-        !/^[a-f0-9]{32,128}$/i.test(qrSecret)
+        (!localDevelopmentSession && !/^[a-f0-9]{32,128}$/i.test(qrSecret))
       ) {
         return send(res, 400, { error: 'invalid_table_credentials' });
       }
@@ -828,14 +829,20 @@ async function handleApi(req, res, url) {
         return send(res, 403, { error: 'invalid_table_credentials' });
       }
 
-      const supplied = Buffer.from(qrSecret, 'hex');
-      const stored = Buffer.from(tableData.qr_secret, 'hex');
+      if (!localDevelopmentSession) {
+        const supplied = Buffer.from(qrSecret, 'hex');
+        const stored = Buffer.from(tableData.qr_secret, 'hex');
 
-      if (
-        supplied.length !== stored.length ||
-        !crypto.timingSafeEqual(supplied, stored)
-      ) {
-        return send(res, 403, { error: 'invalid_table_credentials' });
+        if (
+          supplied.length !== stored.length ||
+          !crypto.timingSafeEqual(supplied, stored)
+        ) {
+          return send(res, 403, { error: 'invalid_table_credentials' });
+        }
+      } else {
+        // Direct localhost table URLs remain convenient for development.
+        // Production always requires the QR bearer secret.
+        qrSecret = tableData.qr_secret;
       }
 
       // The QR secret is the table's bearer token. All guests at one table

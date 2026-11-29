@@ -451,9 +451,9 @@ async function requestWaiterV2(type){
   toast('The floor team has been notified.');
 }
 
-placeOrder=placeOrderV2;
-payBill=payBillV2;
-requestWaiter=requestWaiterV2;
+window.placeOrder=placeOrderV2;
+window.payBill=payBillV2;
+window.requestWaiter=requestWaiterV2;
 
 function openWaiterOrder(){
   if(!['waiter','manager','admin'].includes(state.authUser?.role)) return openLogin();
@@ -468,6 +468,8 @@ function openWaiterOrder(){
 
 function addWaiterOrderItem(id){
   const item=state.waiterOrderCart.find(x=>x.id===id);
+  const menuItem=menu.find(x=>x.id===id);
+  if(menuItem?.available===false) return toast(`${menuItem.name} is currently unavailable.`);
 
   if(item) item.qty+=1;
   else state.waiterOrderCart.push({id,qty:1});
@@ -648,7 +650,7 @@ async function bootstrapCustomerSession(){
   if(location.protocol==='file:' || !diningTables.includes(state.table)) return;
 
   try{
-    if(qrSecretFromUrl){
+    if(qrSecretFromUrl || ['localhost','127.0.0.1'].includes(location.hostname)){
       const response=await fetch('/api/customer/session',{
         method:'POST',
         credentials:'same-origin',
@@ -831,10 +833,12 @@ function renderMenu(){
 }
 
 function foodCard(item){
-  return `<article class="food-card">
+  const unavailable=item.available===false;
+
+  return `<article class="food-card ${unavailable?'is-unavailable':''}">
     <div class="food-image">
       <img src="${item.image}" alt="${esc(item.name)}" loading="lazy"/>
-      <span class="diet-badge">${item.tags[0]}</span>
+      <span class="diet-badge">${unavailable?'Unavailable':(item.tags[0]||'')}</span>
     </div>
 
     <div class="food-body">
@@ -849,8 +853,8 @@ function foodCard(item){
         <div class="tags">
           ${item.tags.slice(0,2).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}
         </div>
-        <button class="add-btn" onclick="openItem('${item.id}')"
-          aria-label="Add ${esc(item.name)}">+</button>
+        <button class="add-btn" ${unavailable?'disabled aria-disabled="true"':''} onclick="${unavailable?`toast('${esc(item.name)} is currently unavailable.')`:`openItem('${item.id}')`}"
+          aria-label="${unavailable?'Unavailable':'Add '+esc(item.name)}">${unavailable?'—':'+'}</button>
       </div>
     </div>
   </article>`;
@@ -996,7 +1000,7 @@ function waiterModal(){
 
         <div class="option-row" style="margin-top:19px">
           ${['Waiter assistance','Water','Additional cutlery','Napkins','Menu assistance','Something else'].map(x=>
-            `<button class="option-pill" onclick="requestWaiter('${x}')">${x}</button>`
+            `<button type="button" class="option-pill" onclick="window.requestWaiter('${x}')">${x}</button>`
           ).join('')}
         </div>
 
@@ -1036,9 +1040,10 @@ function waiterOrderModal(){
 
         <label class="field-label" style="margin-top:16px">Choose dishes</label>
         <div class="option-row" style="margin-top:8px">
-          ${items.map(item=>
-            `<button class="option-pill" onclick="addWaiterOrderItem('${item.id}')">${esc(item.name)} · ${money(item.price)}</button>`
-          ).join('')}
+          ${items.map(item=>{
+            const unavailable=item.available===false;
+            return `<button class="option-pill" ${unavailable?'disabled aria-disabled="true"':''} onclick="${unavailable?`toast('${esc(item.name)} is currently unavailable.')`:`addWaiterOrderItem('${item.id}')`}">${esc(item.name)} · ${money(item.price)}${unavailable?' · Unavailable':''}</button>`;
+          }).join('')}
         </div>
 
         ${state.waiterOrderCart.length?`<div class="summary" style="padding:12px 0 0;margin-top:12px;border-top:1px solid var(--line)">
@@ -2129,7 +2134,7 @@ function adminTabContent(){
               </td>
               <td>${x.category}</td>
               <td>${money(x.price)}</td>
-              <td><span class="available"><span class="status-dot"></span> Available</span></td>
+              <td><span class="available ${x.available===false?'unavailable':''}"><span class="status-dot"></span> ${x.available===false?'Unavailable':'Available'}</span></td>
               <td><button class="text-btn" onclick="openMenuEditor('${x.id}')">Edit</button></td>
             </tr>`).join('')}
           </tbody>
@@ -2306,14 +2311,14 @@ Object.assign(window,{
   addToCart,
   updateQty,
   advanceOrder,
-  requestWaiter,
+  requestWaiter:requestWaiterV2,
   toast,
   staffLogin,
   createStaffUser,
   openMenuEditor,
   saveMenuItem,
   openCheckout,
-  payBill,
+  payBill:payBillV2,
   printBill,
   downloadBill,
   cashierCheckout,

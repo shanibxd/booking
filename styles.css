@@ -236,6 +236,10 @@ textarea, .field { width:100%; border:1px solid var(--line); background:#fbf9f5;
 .menu-cell img { width:42px; height:42px; object-fit:cover; border-radius:9px; }
 .available { display:flex; align-items:center; gap:7px; color:#648264; }
 .available .status-dot { width:6px; height:6px; }
+.available.unavailable { color:#9a6252; }
+.add-btn:disabled { opacity:.55; cursor:not-allowed; }
+.food-card.is-unavailable { opacity:.78; }
+.food-card.is-unavailable .diet-badge { background:#efe6e1; color:#8a5d4c; }
 .admin-empty { padding:40px; text-align:center; color:#8a948b; }
 .qr-card { padding:25px; text-align:center; }
 .qr-image { display:block; width:150px; height:150px; margin:15px auto; background:#fff; image-rendering:pixelated; }
