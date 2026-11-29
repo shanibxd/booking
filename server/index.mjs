@@ -66,6 +66,18 @@ const menu = [
   { id: 'm9', name: 'Citrus Spritz', category: 'Beverages', price: 340, description: 'Blood orange, elderflower, tonic, rosemary, zero proof.', available: true }
 ];
 
+const demoMenuImages = {
+  m1: 'https://images.unsplash.com/photo-1541014741259-de529411b96a?auto=format&fit=crop&w=900&q=85',
+  m2: 'https://images.unsplash.com/photo-1467003909585-2f8a72700288?auto=format&fit=crop&w=900&q=85',
+  m3: 'https://images.unsplash.com/photo-1505253716362-afaea1d3d1af?auto=format&fit=crop&w=900&q=85',
+  m4: 'https://images.unsplash.com/photo-1519708227418-c8fd9a32b7a2?auto=format&fit=crop&w=900&q=85',
+  m5: 'https://images.unsplash.com/photo-1532550907401-a500c9a57435?auto=format&fit=crop&w=900&q=85',
+  m6: 'https://images.unsplash.com/photo-1551183053-bf91a1d81141?auto=format&fit=crop&w=900&q=85',
+  m7: 'https://images.unsplash.com/photo-1519915028121-7d3463d20b13?auto=format&fit=crop&w=900&q=85',
+  m8: 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?auto=format&fit=crop&w=900&q=85',
+  m9: 'https://images.unsplash.com/photo-1551024709-8f23befc6f87?auto=format&fit=crop&w=900&q=85'
+};
+
 let demoUsers = [
   makeDemoUser('waiter', process.env.DEMO_WAITER_EMAIL, process.env.DEMO_WAITER_PASSWORD),
   makeDemoUser('kitchen', process.env.DEMO_KITCHEN_EMAIL, process.env.DEMO_KITCHEN_PASSWORD),
@@ -783,25 +795,12 @@ async function handleApi(req, res, url) {
       });
     }
 
-    const { data, error } = await supabase
-      .from('menu_items')
-      .select('id, name, price_minor, available, menu_categories(name)')
-      .eq('restaurant_id', RESTAURANT_ID);
-
-    if (error) {
-      console.error('Supabase menu error:', error);
-      return send(res, 500, { error: 'Could not load menu' });
-    }
-
-    const items = data.map(item => ({
-      id: item.id,
-      name: item.name,
-      category: item.menu_categories?.name || 'Uncategorized',
-      price: item.price_minor / 100,
-      available: item.available !== false
-    }));
-
-    return send(res, 200, { items });
+    return send(res, 200, {
+      items: menu.map(item => ({
+        ...item,
+        image: item.image || demoMenuImages[item.id] || null
+      }))
+    });
   }
 
   /* CREATE SECURE CUSTOMER SESSION */
@@ -1868,7 +1867,12 @@ async function handleApi(req, res, url) {
       return send(res, 200, { items: (data || []).map(mapDbMenuItem) });
     }
 
-    return send(res, 200, { items: menu });
+    return send(res, 200, {
+      items: menu.map(item => ({
+        ...item,
+        image: item.image || demoMenuImages[item.id] || null
+      }))
+    });
   }
 
   if (method === 'POST' && p === '/api/admin/menu') {
