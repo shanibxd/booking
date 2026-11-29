@@ -10,6 +10,11 @@ const menu = [
   { id:'m9', category:'Beverages', name:'Citrus Spritz', desc:'Blood orange, elderflower, tonic, rosemary, zero proof.', price:340, tags:['Zero proof','Refreshing'], image:'https://images.unsplash.com/photo-1551024709-8f23befc6f87?auto=format&fit=crop&w=900&q=85' },
 ];
 
+const defaultMenuImage = 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85';
+
+const menuImageFor = item =>
+  item?.image || menu.find(existing => existing.id === item?.id)?.image || defaultMenuImage;
+
 const diningTables = ['T-01','T-02','T-03','T-04','T-05','T-06','T-07','T-08'];
 const tableFromUrl = new URLSearchParams(location.search).get('table');
 const qrSecretFromUrl = new URLSearchParams(location.search).get('qr');
@@ -17,7 +22,7 @@ const qrSecretFromUrl = new URLSearchParams(location.search).get('qr');
 const initialState = {
   mode:'customer', table:'T-07', tableToken:null, tableQrSecrets:{}, category:'All dishes', query:'', cart:[], requests:[], orders:[
     { id:'LH-2048', table:'T-07', items:[{name:'Cured Salmon', qty:1},{name:'Charred Sea Bass',qty:1}], total:1920, status:'Preparing', time:'7 min ago', note:'Sea bass sauce on the side.' }
-  ], orderStatus:3, waiterOpen:false, cartOpen:false, itemModal:null, paymentModal:false, paymentMethod:'UPI', billOpen:false, cashierTable:null, selectedTable:'T-07', tableBills:[], qrTable:null, confirmation:false, adminTab:'Menu', toast:null, loginOpen:false, loginEmail:'', loginPassword:'', login2fa:'', loginError:'', loginLoading:false, waiterOrderOpen:false, waiterOrderTable:'T-07', waiterOrderCart:[], waiterOrderNote:'', waiterOrderError:'', waiterOrderLoading:false, staffInviteOpen:false, staffInviteError:'', staffInviteLoading:false, menuEditorOpen:false, menuEditorId:null, menuEditorError:'', menuEditorLoading:false, authUser:null,
+  ], orderStatus:3, waiterOpen:false, cartOpen:false, itemModal:null, paymentModal:false, paymentMethod:'UPI', billOpen:false, cashierTable:null, selectedTable:'T-07', tableBills:[], qrTable:null, confirmation:false, adminTab:'Menu', toast:null, loginOpen:false, loginEmail:'', loginPassword:'', login2fa:'', loginError:'', loginLoading:false, waiterOrderOpen:false, waiterOrderTable:'T-07', waiterOrderCart:[], waiterOrderNote:'', waiterOrderError:'', waiterOrderLoading:false, staffInviteOpen:false, staffInviteError:'', staffInviteLoading:false, menuEditorOpen:false, menuEditorId:null, menuEditorError:'', menuEditorLoading:false, menuImageData:null, authUser:null,
 };
 
 let state = {...initialState, ...(JSON.parse(localStorage.getItem('lumiere-state') || 'null') || {})};
@@ -32,7 +37,7 @@ state.billOpen = false;
 if(['staff','kitchen','manager','admin'].includes(state.mode)) state.mode='customer';
 
 const save = () => {
-  const {authUser, tableToken, tableQrSecrets, loginOpen, loginEmail, loginPassword, login2fa, loginError, loginLoading, waiterOrderOpen, waiterOrderTable, waiterOrderCart, waiterOrderNote, waiterOrderError, waiterOrderLoading, staffInviteOpen, staffInviteError, staffInviteLoading, menuEditorOpen, menuEditorId, menuEditorError, menuEditorLoading, billOpen, cashierTable, selectedTable, tableBills, qrTable, ...persisted} = state;
+  const {authUser, tableToken, tableQrSecrets, loginOpen, loginEmail, loginPassword, login2fa, loginError, loginLoading, waiterOrderOpen, waiterOrderTable, waiterOrderCart, waiterOrderNote, waiterOrderError, waiterOrderLoading, staffInviteOpen, staffInviteError, staffInviteLoading, menuEditorOpen, menuEditorId, menuEditorError, menuEditorLoading, menuImageData, billOpen, cashierTable, selectedTable, tableBills, qrTable, ...persisted} = state;
   localStorage.setItem('lumiere-state', JSON.stringify(persisted));
 };
 
@@ -639,7 +644,16 @@ async function hydrateSession(){
       }[location.pathname];
 
       if(routeMode) state.mode=routeMode;
-      if(!state.loginOpen) render();
+      if (
+  !state.loginOpen &&
+  !state.menuEditorOpen &&
+  !state.staffInviteOpen &&
+  !state.waiterOrderOpen &&
+  !state.billOpen &&
+  !state.qrTable
+) {
+  render();
+}
 
       startStaffSync();
     }
@@ -694,12 +708,12 @@ async function bootstrapCustomerSession(){
       const data=await menuResponse.json();
 
       if(Array.isArray(data.items) && data.items.length){
-        menu.splice(0,menu.length,...data.items.map((item,index)=>({
+        menu.splice(0,menu.length,...data.items.map(item=>({
           ...item,
           desc:item.description||item.desc||'',
           price:Number(item.price||0),
           tags:item.tags||[],
-          image:item.image||menu[index]?.image||menu[0]?.image||''
+          image:menuImageFor(item)
         })));
       }
     }
@@ -1637,10 +1651,10 @@ async function syncAdminMenu(){
       const data=await response.json();
 
       if(Array.isArray(data.items)&&data.items.length){
-        menu.splice(0,menu.length,...data.items.map((item,index)=>({
+        menu.splice(0,menu.length,...data.items.map(item=>({
           ...item,
           desc:item.description||'',
-          image:item.image||menu[index]?.image||menu[0]?.image||'',
+          image:menuImageFor(item),
           tags:item.tags||[]
         })));
       }
@@ -1694,7 +1708,17 @@ async function syncStaffData(){
       await syncAdminMenu();
     }
 
-    if(!state.loginOpen) render();
+    // Do not rebuild the page while a form/modal is open. The live staff
+    // refresh runs periodically, and re-rendering here would reset values
+    // that the admin is currently typing into the menu form.
+    if(
+      !state.loginOpen &&
+      !state.menuEditorOpen &&
+      !state.staffInviteOpen &&
+      !state.waiterOrderOpen &&
+      !state.billOpen &&
+      !state.qrTable
+    ) render();
 
   }catch(_){}
 }
@@ -1946,8 +1970,44 @@ function staffInviteModal(){
 function openMenuEditor(id=null){
   state.menuEditorId=id;
   state.menuEditorError='';
+  state.menuImageData=null;
   state.menuEditorOpen=true;
   render();
+}
+
+function readMenuImage(file){
+  if(!file) return;
+  if(!file.type.startsWith('image/')){
+    state.menuEditorError='Please choose an image file.';
+    render();
+    return;
+  }
+
+  const reader=new FileReader();
+  reader.onload=()=>{
+    const image=new Image();
+    image.onload=()=>{
+      const maxSide=720;
+      const scale=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
+      canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+      let compressed=canvas.toDataURL('image/jpeg',.72);
+      if(compressed.length>210000) compressed=canvas.toDataURL('image/jpeg',.5);
+      if(compressed.length>235000){
+        state.menuEditorError='This image is too large. Choose a smaller photo.';
+        state.menuImageData=null;
+      }else{
+        state.menuImageData=compressed;
+        state.menuEditorError='';
+      }
+      render();
+    };
+    image.onerror=()=>{ state.menuEditorError='The selected image could not be read.'; render(); };
+    image.src=reader.result;
+  };
+  reader.readAsDataURL(file);
 }
 
 async function saveMenuItem(){
@@ -1955,6 +2015,8 @@ async function saveMenuItem(){
   const category=document.getElementById('menu-category')?.value;
   const price=Number(document.getElementById('menu-price')?.value);
   const description=document.getElementById('menu-description')?.value.trim();
+  const imageUrl=document.getElementById('menu-image')?.value.trim();
+  const selectedImage=state.menuImageData||imageUrl;
   const available=document.getElementById('menu-available')?.checked !== false;
 
   state.menuEditorLoading=true;
@@ -1975,7 +2037,7 @@ async function saveMenuItem(){
           'Content-Type':'application/json',
           'x-csrf-token':csrfToken()
         },
-        body:JSON.stringify({name,category,price,description,available})
+        body:JSON.stringify({name,category,price,description,imageUrl:selectedImage,available})
       }
     );
 
@@ -1988,8 +2050,7 @@ async function saveMenuItem(){
       tags:editing
         ?(menu.find(x=>x.id===data.item.id)?.tags||['Updated'])
         :['New dish'],
-      image:menu.find(x=>x.id===data.item.id)?.image||
-        'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85'
+      image:menuImageFor(data.item)
     };
 
     const index=menu.findIndex(x=>x.id===item.id);
@@ -2048,12 +2109,23 @@ function menuEditorModal(){
         <textarea id="menu-description" class="field" rows="3"
           placeholder="Ingredients, allergens, and the story of the dish...">${esc(item?.description||item?.desc||'')}</textarea>
 
-        ${item
-          ?`<label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:14px">
-            <input id="menu-available" type="checkbox" ${item.available!==false?'checked':''}/>
-            Available to guests
-          </label>`
+        <label class="menu-availability" style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:14px">
+          <input id="menu-available" type="checkbox" ${item?.available!==false?'checked':''}/>
+          Available to guests
+        </label>
+
+        <label class="field-label" for="menu-image">Dish image (optional)</label>
+        <input id="menu-image" class="field" type="url" value="${esc(item?.image||'')}"
+          placeholder="https://example.com/dish-image.jpg"/>
+        <label class="camera-upload" for="menu-image-camera">
+          <span>📷 Open camera / choose photo</span>
+          <input id="menu-image-camera" type="file" accept="image/*" capture="environment"
+            onchange="readMenuImage(this.files[0])"/>
+        </label>
+        ${state.menuImageData
+          ?`<img class="menu-image-preview" src="${state.menuImageData}" alt="Selected dish preview"/>`
           :''}
+        <p class="tiny muted">Paste a public image URL or take a photo. Leave both blank to use the default image.</p>
 
         ${state.menuEditorError
           ?`<p style="color:var(--red);font-size:12px">${esc(state.menuEditorError)}</p>`
@@ -2316,6 +2388,7 @@ Object.assign(window,{
   staffLogin,
   createStaffUser,
   openMenuEditor,
+  readMenuImage,
   saveMenuItem,
   openCheckout,
   payBill:payBillV2,

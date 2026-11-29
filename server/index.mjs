@@ -715,6 +715,14 @@ function mapDbMenuItem(item) {
   };
 }
 
+function normalizedImageValue(value) {
+  return String(value || '').trim().slice(0, 240000);
+}
+
+function validImageValue(value) {
+  return !value || /^https?:\/\/\S+$/i.test(value) || /^data:image\/(?:jpeg|jpg|png|webp);base64,[a-z0-9+/=]+$/i.test(value);
+}
+
 function pageFor(pathname) {
   const assetMatch = pathname.match(/\/(app\.js|styles\.css)$/);
 
@@ -1875,13 +1883,15 @@ async function handleApi(req, res, url) {
       const price = Number(body.price);
       const category = String(body.category || '').trim();
       const description = String(body.description || '').trim().slice(0, 300);
+      const imageUrl = normalizedImageValue(body.imageUrl);
 
       if (
         !name ||
         !category ||
         !Number.isInteger(price) ||
         price < 0 ||
-        name.length > 120
+        name.length > 120 ||
+        !validImageValue(imageUrl)
       ) {
         return send(res, 422, { error: 'invalid_menu_item' });
       }
@@ -1896,7 +1906,7 @@ async function handleApi(req, res, url) {
             description,
             price_minor: price * 100,
             available: body.available !== false,
-            image_url: body.imageUrl || null,
+            image_url: imageUrl || null,
             dietary_labels: Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : []
           }).select('id, name, description, price_minor, available, image_url, dietary_labels, menu_categories(name)').single();
           if (error || !created) throw error || new Error('menu_creation_failed');
@@ -1915,7 +1925,8 @@ async function handleApi(req, res, url) {
         category,
         price,
         description,
-        available: true
+        available: body.available !== false,
+        image: imageUrl || 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85'
       };
 
       menu.push(item);
@@ -1939,7 +1950,8 @@ async function handleApi(req, res, url) {
         const price = Number(body.price);
         const category = String(body.category || '').trim();
         const description = String(body.description || '').trim().slice(0, 300);
-        if (!name || !category || !Number.isInteger(price) || price < 0 || name.length > 120) return send(res, 422, { error: 'invalid_menu_item' });
+        const imageUrl = normalizedImageValue(body.imageUrl);
+        if (!name || !category || !Number.isInteger(price) || price < 0 || name.length > 120 || !validImageValue(imageUrl)) return send(res, 422, { error: 'invalid_menu_item' });
         try {
           const categoryId = await ensureMenuCategory(category);
           const menuUpdate = {
@@ -1950,7 +1962,7 @@ async function handleApi(req, res, url) {
             available: body.available !== false,
             updated_at: new Date().toISOString()
           };
-          if (body.imageUrl !== undefined) menuUpdate.image_url = String(body.imageUrl || '').slice(0, 1000) || null;
+          if (body.imageUrl !== undefined) menuUpdate.image_url = imageUrl || null;
           if (Array.isArray(body.tags)) menuUpdate.dietary_labels = body.tags.slice(0, 10).map(String);
           const { data: updated, error } = await supabase.from('menu_items').update(menuUpdate).eq('id', id).eq('restaurant_id', RESTAURANT_ID).select('id, name, description, price_minor, available, image_url, dietary_labels, menu_categories(name)').maybeSingle();
           if (error) throw error;
@@ -1977,13 +1989,15 @@ async function handleApi(req, res, url) {
       const price = Number(body.price);
       const category = String(body.category || '').trim();
       const description = String(body.description || '').trim().slice(0, 300);
+      const imageUrl = normalizedImageValue(body.imageUrl);
 
       if (
         !name ||
         !category ||
         !Number.isInteger(price) ||
         price < 0 ||
-        name.length > 120
+        name.length > 120 ||
+        !validImageValue(imageUrl)
       ) {
         return send(res, 422, { error: 'invalid_menu_item' });
       }
@@ -1993,7 +2007,8 @@ async function handleApi(req, res, url) {
         category,
         price,
         description,
-        available: body.available !== false
+        available: body.available !== false,
+        ...(imageUrl ? {image:imageUrl} : {})
       });
 
       audit(user, 'admin.menu.updated', item.id, { name });
