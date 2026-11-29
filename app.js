@@ -35,6 +35,9 @@ const menuImageFor = (item,index) =>
   item?.image || menu.find(existing => existing.id === item?.id)?.image || stableMenuFallback(item,index);
 
 const diningTables = ['T-01','T-02','T-03','T-04','T-05','T-06','T-07','T-08'];
+const adminUi = { staff: [], staffLoaded: false, staffError: '', tables: [],
+  staffId: null, staffDraft: {}, tableOpen: false, tableDraft: {}, tableError: '', tableLoading: false };
+const staffRoles = { waiter: 'Waiter', kitchen: 'Kitchen Staff', cashier: 'Cashier', manager: 'Manager', admin: 'Admin' };
 const tableFromUrl = new URLSearchParams(location.search).get('table');
 const qrSecretFromUrl = new URLSearchParams(location.search).get('qr');
 
@@ -46,7 +49,7 @@ const initialState = {
 
 let state = {...initialState, ...(JSON.parse(localStorage.getItem('lumiere-state') || 'null') || {})};
 
-if(diningTables.includes(tableFromUrl)) state.table=tableFromUrl;
+if(/^T-\d{2,4}$/.test(tableFromUrl||'')) state.table=tableFromUrl;
 state.selectedTable=state.table;
 state.waiterOrderTable=state.table;
 state.authUser = null;
@@ -680,7 +683,7 @@ async function hydrateSession(){
 }
 
 async function bootstrapCustomerSession(){
-  if(location.protocol==='file:' || !diningTables.includes(state.table)) return;
+  if(location.protocol==='file:' || !/^T-\d{2,4}$/.test(state.table)) return;
 
   try{
     if(qrSecretFromUrl || ['localhost','127.0.0.1'].includes(location.hostname)){
@@ -1066,7 +1069,7 @@ function waiterOrderModal(){
 
         <label class="field-label" for="waiter-order-table">Customer table</label>
         <select id="waiter-order-table" class="field" onchange="state.waiterOrderTable=this.value;render()">
-          ${['T-01','T-02','T-03','T-04','T-05','T-06','T-07','T-08'].map(table=>
+          ${diningTables.map(table=>
             `<option value="${table}" ${state.waiterOrderTable===table?'selected':''}>${table}</option>`
           ).join('')}
         </select>
@@ -1687,6 +1690,31 @@ async function syncStaffData(){
   if(!role || !['manager','admin','waiter','kitchen','cashier'].includes(role) || location.protocol==='file:') return;
 
   try{
+    const access = await fetch('/api/auth/me',{credentials:'same-origin'});
+    if(access.status===401){
+      state.authUser=null;
+      state.mode='customer';
+      state.staffInviteOpen=false;
+      state.menuEditorOpen=false;
+      state.waiterOrderOpen=false;
+      state.billOpen=false;
+      state.qrTable=null;
+      state.tableQrSecrets={};
+      adminUi.tableOpen=false;
+      adminUi.staff=[];
+      adminUi.staffDraft={};
+      state.loginOpen=true;
+      state.loginError='Your access has changed or your session expired. Please sign in again.';
+      render();
+      return;
+    }
+    if(!access.ok) return;
+    state.authUser=(await access.json()).user;
+
+    if(role!=='kitchen'){
+      const tables=await fetch(role==='admin'?'/api/admin/tables':'/api/staff/tables',{credentials:'same-origin'});
+      if(tables.ok) applyDiningTables((await tables.json()).tables||[]);
+    }
     if(role!=='cashier'){
       const response=await fetch('/api/staff/orders',{credentials:'same-origin'});
 
@@ -1712,18 +1740,7 @@ async function syncStaffData(){
     }
 
     if(role==='admin'){
-      const tableResponse=await fetch('/api/admin/tables',{credentials:'same-origin'});
-
-      if(tableResponse.ok){
-        const tableData=await tableResponse.json();
-
-        state.tableQrSecrets=Object.fromEntries(
-          (tableData.tables||[])
-            .map(x=>[x.table_number,x.qr_secret])
-            .filter(x=>x[1])
-        );
-      }
-
+      await syncAdminTeam();
       await syncAdminMenu();
     }
 
@@ -1734,6 +1751,7 @@ async function syncStaffData(){
       !state.loginOpen &&
       !state.menuEditorOpen &&
       !state.staffInviteOpen &&
+      !adminUi.tableOpen &&
       !state.waiterOrderOpen &&
       !state.billOpen &&
       !state.qrTable
@@ -1897,24 +1915,99 @@ function csrfToken(){
   );
 }
 
+function openStaffEditor(id=null){
+  const member=adminUi.staff.find(x=>x.id===id);
+  adminUi.staffId=id;
+  adminUi.staffDraft=member?{...member}:{fullName:'',email:'',password:'',role:'waiter',active:true};
+  state.staffInviteOpen=true;
+  state.staffInviteError='';
+  render();
+}
+
+async function syncAdminTeam(){
+  try{
+    const response=await fetch('/api/admin/staff',{credentials:'same-origin'});
+    if(!response.ok) throw new Error('staff_lookup_failed');
+    adminUi.staff=(await response.json()).staff;
+    adminUi.staffLoaded=true;
+    adminUi.staffError='';
+  }catch(_){adminUi.staffError='Unable to load team members. Retrying automatically.';}
+}
+
+function applyDiningTables(tables){
+  adminUi.tables=tables;
+  diningTables.splice(0,diningTables.length,...tables.filter(t=>t.active).map(t=>t.table_number));
+  if(state.authUser?.role==='admin'){
+    state.tableQrSecrets=Object.fromEntries(tables.filter(t=>t.qr_secret).map(t=>[t.table_number,t.qr_secret]));
+  }
+}
+
+function openTableEditor(){
+  adminUi.tableDraft={tableNumber:String(Math.max(0,...diningTables.map(t=>Number(t.slice(2))))+1),zone:'Main room'};
+  adminUi.tableError='';
+  adminUi.tableOpen=true;
+  render();
+}
+
+async function createDiningTable(){
+  if(adminUi.tableLoading) return;
+  adminUi.tableLoading=true;
+  adminUi.tableError='';
+  render();
+  try{
+    const response=await fetch('/api/admin/tables',{
+      method:'POST',credentials:'same-origin',
+      headers:{'Content-Type':'application/json','x-csrf-token':csrfToken()},
+      body:JSON.stringify(adminUi.tableDraft)
+    });
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.error);
+    applyDiningTables([...adminUi.tables.filter(t=>t.id!==data.table.id),data.table]);
+    adminUi.tableOpen=false;
+    state.qrTable=data.table.table_number;
+    toast(`Table ${data.table.table_number} created. Its QR code is ready.`);
+  }catch(error){
+    adminUi.tableError=error.message==='table_exists'?'That table number already exists.':
+      error.message==='invalid_table'?'Enter a table number from 1 to 9999 and a zone of at most 80 characters.':
+      'Unable to create the table. Please try again.';
+  }finally{adminUi.tableLoading=false;render();}
+}
+
+function tableEditorModal(){
+  const draft=adminUi.tableDraft;
+  return `<div class="modal-wrap open" onclick="if(event.target===this){adminUi.tableOpen=false;render()}">
+    <div class="modal"><div class="modal-head"><div><span class="eyebrow">Admin only</span><h2>Add table</h2></div>
+      <button class="icon-btn" onclick="adminUi.tableOpen=false;render()" aria-label="Close">×</button></div>
+      <div class="modal-content">
+        <label class="field-label" for="table-number">Table number</label>
+        <input id="table-number" class="field" type="number" min="1" max="9999" step="1" value="${esc(draft.tableNumber)}" oninput="adminUi.tableDraft.tableNumber=this.value"/>
+        <label class="field-label" for="table-zone">Zone</label>
+        <input id="table-zone" class="field" maxlength="80" value="${esc(draft.zone)}" oninput="adminUi.tableDraft.zone=this.value"/>
+        <p class="tiny muted">A unique QR code is created automatically for this table.</p>
+        ${adminUi.tableError?`<p role="alert" style="color:var(--red)">${esc(adminUi.tableError)}</p>`:''}
+        <div class="modal-actions"><button class="ghost-btn" onclick="adminUi.tableOpen=false;render()">Cancel</button>
+          <button class="primary-btn" onclick="createDiningTable()" ${adminUi.tableLoading?'disabled':''}>${adminUi.tableLoading?'Creating…':'Create table & QR'}</button></div>
+      </div></div></div>`;
+}
+
 async function createStaffUser(){
-  const email=document.getElementById('staff-email')?.value.trim();
-  const password=document.getElementById('staff-password')?.value;
-  const role=document.getElementById('staff-role')?.value;
+  if(state.staffInviteLoading) return;
+  const {fullName,email,password,role,active}=adminUi.staffDraft;
+  const editing=Boolean(adminUi.staffId);
 
   state.staffInviteLoading=true;
   state.staffInviteError='';
   render();
 
   try{
-    const response=await fetch('/api/admin/staff',{
-      method:'POST',
+    const response=await fetch(editing?`/api/admin/staff/${encodeURIComponent(adminUi.staffId)}`:'/api/admin/staff',{
+      method:editing?'PUT':'POST',
       credentials:'same-origin',
       headers:{
         'Content-Type':'application/json',
         'x-csrf-token':csrfToken()
       },
-      body:JSON.stringify({email,password,role})
+      body:JSON.stringify(editing?{fullName,role,active}:{fullName,email,password,role})
     });
 
     const data=await response.json();
@@ -1923,13 +2016,17 @@ async function createStaffUser(){
     state.staffInviteOpen=false;
     state.staffInviteLoading=false;
 
-    toast(`${data.user.email} was added as ${data.user.role}.`);
+    adminUi.staffDraft={};
+    await syncAdminTeam();
+    toast(editing?'Staff details and access updated.':`${fullName} was added as ${staffRoles[role]}.`);
 
   }catch(error){
     state.staffInviteLoading=false;
 
     state.staffInviteError=
-      error.message==='staff_account_exists'
+      error.message==='cannot_change_own_access'
+        ?'You cannot change your own role or disable your own access.'
+        :error.message==='staff_account_exists'
         ?'That email already has an account.'
         :error.message==='invalid_staff_account'
           ?'Use a valid email, role, and password of at least 12 characters.'
@@ -1940,36 +2037,40 @@ async function createStaffUser(){
 }
 
 function staffInviteModal(){
+  const editing=Boolean(adminUi.staffId);
+  const draft=adminUi.staffDraft;
+  const own=editing && adminUi.staffId===state.authUser?.id;
   return `<div class="modal-wrap open" onclick="if(event.target===this){state.staffInviteOpen=false;render()}">
     <div class="modal">
       <div class="modal-head">
         <div>
           <span class="eyebrow">Admin only</span>
-          <h2>Add staff account</h2>
+          <h2>${editing?'Edit team member':'Add staff account'}</h2>
         </div>
         <button class="icon-btn" onclick="state.staffInviteOpen=false;render()">×</button>
       </div>
 
       <div class="modal-content">
         <p class="muted" style="font-size:13px;line-height:1.6">
-          The server hashes the password before storing it. Staff cannot change their own role,
-          and the new account receives only the selected role’s permissions.
+          ${editing?'Changes to access take effect immediately. Staff sign in again after a role change.':'Choose the team member’s role and sign-in details.'}
         </p>
 
+        <label class="field-label" for="staff-name">Full name</label>
+        <input id="staff-name" class="field" maxlength="120" value="${esc(draft.fullName||'')}" oninput="adminUi.staffDraft.fullName=this.value"/>
+
+        ${!editing?`
         <label class="field-label" for="staff-email">Work email</label>
-        <input id="staff-email" class="field" type="email" placeholder="new.person@lumiere.house"/>
+        <input id="staff-email" class="field" type="email" value="${esc(draft.email||'')}" oninput="adminUi.staffDraft.email=this.value" placeholder="new.person@lumiere.house"/>
 
         <label class="field-label" for="staff-password">Temporary password</label>
-        <input id="staff-password" class="field" type="password" placeholder="At least 12 characters"/>
+        <input id="staff-password" class="field" type="password" value="${esc(draft.password||'')}" oninput="adminUi.staffDraft.password=this.value" placeholder="At least 12 characters"/>`:''}
 
         <label class="field-label" for="staff-role">Role</label>
-        <select id="staff-role" class="field">
-          <option value="waiter">Waiter</option>
-          <option value="kitchen">Kitchen Staff</option>
-          <option value="cashier">Cashier</option>
-          <option value="manager">Manager</option>
-          <option value="admin">Admin</option>
+        <select id="staff-role" class="field" ${own?'disabled':''} onchange="adminUi.staffDraft.role=this.value">
+          ${Object.entries(staffRoles).map(([role,label])=>`<option value="${role}" ${draft.role===role?'selected':''}>${label}</option>`).join('')}
         </select>
+        ${editing?`<label class="field-label"><input type="checkbox" ${draft.active?'checked':''} ${own?'disabled':''} onchange="adminUi.staffDraft.active=this.checked"/> Account active</label>`:''}
+        ${own?'<p class="tiny muted">Your own role and access cannot be changed here.</p>':''}
 
         ${state.staffInviteError
           ?`<p style="color:var(--red);font-size:12px">${esc(state.staffInviteError)}</p>`
@@ -1977,8 +2078,8 @@ function staffInviteModal(){
 
         <div class="modal-actions">
           <button class="ghost-btn" onclick="state.staffInviteOpen=false;render()">Cancel</button>
-          <button class="primary-btn" onclick="createStaffUser()">
-            ${state.staffInviteLoading?'Creating…':'Create account'}
+          <button class="primary-btn" onclick="createStaffUser()" ${state.staffInviteLoading?'disabled':''}>
+            ${state.staffInviteLoading?'Saving…':editing?'Save changes':'Create account'}
           </button>
         </div>
       </div>
@@ -2197,6 +2298,7 @@ function adminView(){
     </main>
 
     ${state.staffInviteOpen?staffInviteModal():''}
+    ${adminUi.tableOpen?tableEditorModal():''}
     ${state.menuEditorOpen?menuEditorModal():''}
     ${state.qrTable?qrModal():''}
   </div>`;
@@ -2247,7 +2349,7 @@ function adminTabContent(){
       <div class="panel-head">
         <h2>Dining room tables</h2>
         <button class="primary-btn" style="padding:9px 12px;font-size:11px"
-          onclick="toast('Table created. Assign a QR before publishing.')">+ Add table</button>
+          onclick="openTableEditor()">+ Add table</button>
       </div>
 
       <table class="admin-table">
@@ -2255,16 +2357,20 @@ function adminTabContent(){
           <tr><th>Table</th><th>Zone</th><th>Status</th><th>Active order</th><th>QR</th></tr>
         </thead>
         <tbody>
-          ${diningTables.map((t,i)=>`<tr>
-            <td><strong>${t}</strong></td>
-            <td>${i<4?'Main room':'Terrace'}</td>
-            <td><span class="available"><span class="status-dot"></span>${i===6?'Occupied':'Available'}</span></td>
-            <td>${i===6?'LH-2048':'—'}</td>
+          ${adminUi.tables.map(row=>{
+            const t=row.table_number;
+            const activeOrders=state.orders.filter(o=>o.table===t && o.paymentStatus!=='paid' && o.status!=='Cancelled');
+            const bill=state.tableBills.find(b=>b.table===t);
+            return `<tr>
+            <td><strong>${esc(t)}</strong></td>
+            <td>${esc(row.zone||'—')}</td>
+            <td><span class="available"><span class="status-dot"></span>${!row.active?'Inactive':bill?.status|| (activeOrders.length?'Occupied':'Available')}</span></td>
+            <td>${activeOrders.map(o=>esc(o.id)).join(', ')||'—'}</td>
             <td>
               <button class="text-btn" onclick="openQr('${t}')">View QR</button>
               <button class="text-btn" onclick="copyTableLink('${t}')">Copy link</button>
             </td>
-          </tr>`).join('')}
+          </tr>`;}).join('')}
         </tbody>
       </table>
     </div>`;
@@ -2276,19 +2382,23 @@ function adminTabContent(){
         <div class="panel-head">
           <h2>Team access</h2>
           <button class="primary-btn" style="padding:9px 12px;font-size:11px"
-            onclick="state.staffInviteOpen=true;state.staffInviteError='';render()">+ Invite teammate</button>
+            onclick="openStaffEditor()">+ Invite teammate</button>
         </div>
 
-        ${[['AS','Arjun Shah','Floor manager','Active'],['MK','Meera Kapoor','Kitchen lead','Active'],['RN','Rohan Nair','Server','Active'],['DS','Diya Singh','Server','Away']].map(x=>
+        ${adminUi.staffError?`<p role="alert" class="muted">${esc(adminUi.staffError)}</p>`:''}
+        ${!adminUi.staffLoaded&&!adminUi.staffError?'<p class="muted">Loading team members…</p>':''}
+        ${adminUi.staffLoaded&&!adminUi.staff.length?'<p class="muted">No team members found.</p>':''}
+        ${adminUi.staff.map(x=>
           `<div class="request-row" style="align-items:center">
             <div style="display:flex;align-items:center;gap:11px">
-              <div class="avatar" style="width:29px;height:29px;font-size:10px">${x[0]}</div>
+              <div class="avatar" style="width:29px;height:29px;font-size:10px">${esc(x.fullName.split(/\s+/).map(n=>n[0]||'').join('').slice(0,2))}</div>
               <div>
-                <strong>${x[1]}</strong>
-                <p>${x[2]}</p>
+                <strong>${esc(x.fullName)}</strong>
+                <p>${esc(staffRoles[x.role]||x.role)}</p>
               </div>
             </div>
-            <span class="status-label ${x[3]==='Active'?'status-preparing':'status-served'}">${x[3]}</span>
+            <span class="status-label ${x.active?'status-preparing':'status-served'}">${x.active?'Active':'Disabled'}</span>
+            <button class="text-btn" onclick="openStaffEditor('${esc(x.id)}')">Edit</button>
           </div>`
         ).join('')}
       </section>
@@ -2393,6 +2503,10 @@ function render(){
 }
 
 Object.assign(window,{
+  adminUi,
+  openStaffEditor,
+  openTableEditor,
+  createDiningTable,
   state,
   save,
   setMode,

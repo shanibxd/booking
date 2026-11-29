@@ -39,6 +39,11 @@ if (isProduction && authMode === 'supabase' && sessionSecret.length < 32) {
 const sessions = new Map();
 const auditLog = [];
 const waiterRequests = [];
+const demoTables = Array.from({ length: 8 }, (_, i) => ({
+  id: crypto.randomUUID(), table_number: `T-${String(i + 1).padStart(2, '0')}`,
+  zone: i < 4 ? 'Main room' : 'Terrace', active: true,
+  qr_secret: crypto.randomBytes(24).toString('hex')
+}));
 
 const orders = [{
   id: 'LH-2048',
@@ -92,7 +97,9 @@ function makeDemoUser(role, email, password) {
   const salt = crypto.randomBytes(16).toString('hex');
 
   return {
-    id: `demo-${role}`,
+    id: crypto.randomUUID(),
+    fullName: email.split('@')[0],
+    active: true,
     email: email.toLowerCase(),
     role,
     restaurantId: RESTAURANT_ID,
@@ -284,6 +291,13 @@ async function readJson(req) {
 }
 
 function requireAuth(req, res) {
+  if (req.staffSessionChecked) {
+    if (!req.staffSession) {
+      send(res, 401, { error: 'authentication_required' });
+      return null;
+    }
+    return { ...req.staffSession.user, csrf: req.staffSession.csrf };
+  }
   const sid = parseCookies(req).lumiere_sid;
 
   if (authMode === 'supabase') {
@@ -344,6 +358,13 @@ async function requireCustomerSession(req, res) {
   if (!token || typeof token !== 'string' || token.length > 200) {
     send(res, 403, { error: 'valid_table_session_required' });
     return null;
+  }
+
+  if (dataMode === 'demo') {
+    const table = demoTables.find(t => t.active && t.qr_secret === token);
+    if (!table) { send(res, 403, { error: 'valid_table_session_required' }); return null; }
+    return { id: `demo-table-${table.table_number}`, table: table.table_number,
+      tableId: table.id, restaurantId: RESTAURANT_ID, role: 'customer' };
   }
 
   const tokenHash = crypto
@@ -422,7 +443,7 @@ function publicMenu() {
 }
 
 function tableBills() {
-  return ['T-01', 'T-02', 'T-03', 'T-04', 'T-05', 'T-06', 'T-07', 'T-08'].map(table => {
+  return demoTables.filter(t => t.active).map(({ table_number: table }) => {
     const tableOrders = orders.filter(
       o => o.table === table && o.paymentStatus !== 'paid'
     );
@@ -813,10 +834,18 @@ async function handleApi(req, res, url) {
       const localDevelopmentSession = !isProduction && !qrSecret;
 
       if (
-        !/^T-\d{2}$/.test(table) ||
+        !/^T-\d{2,4}$/.test(table) ||
         (!localDevelopmentSession && !/^[a-f0-9]{32,128}$/i.test(qrSecret))
       ) {
         return send(res, 400, { error: 'invalid_table_credentials' });
+      }
+
+      if (dataMode === 'demo') {
+        const row = demoTables.find(t => t.active && t.table_number === table);
+        if (!row || (!localDevelopmentSession && qrSecret !== row.qr_secret)) {
+          return send(res, 403, { error: 'invalid_table_credentials' });
+        }
+        return send(res, 201, { session: { id: `demo-table-${table}`, table, token: row.qr_secret } });
       }
 
       const { data: tableData, error: tableError } = await supabase
@@ -964,7 +993,7 @@ async function handleApi(req, res, url) {
 
       const user = demoUsers.find(x => x.email === email);
 
-      if (!user || !verifyPassword(password, user)) {
+      if (!user || user.active === false || !verifyPassword(password, user)) {
         audit(null, 'auth.login.failed', email);
         return send(res, 401, { error: 'invalid_credentials' });
       }
@@ -1137,7 +1166,7 @@ async function handleApi(req, res, url) {
       if (dataMode === 'supabase') {
         try {
           const table = String(body.table || '').trim().toUpperCase();
-          if (!/^T-\d{2}$/.test(table)) return send(res, 422, { error: 'invalid_staff_order' });
+          if (!/^T-\d{2,4}$/.test(table)) return send(res, 422, { error: 'invalid_staff_order' });
           const diningSession = await ensureOpenDiningSession(table);
           const order = await dbCreateOrder({
             sessionId: diningSession.id,
@@ -1158,7 +1187,7 @@ async function handleApi(req, res, url) {
       const table = String(body.table || '').trim().toUpperCase();
       const items = Array.isArray(body.items) ? body.items : [];
 
-      if (!/^T-\d{2}$/.test(table) || !items.length || items.length > 30) {
+      if (!demoTables.some(t => t.active && t.table_number === table) || !items.length || items.length > 30) {
         return send(res, 422, { error: 'invalid_staff_order' });
       }
 
@@ -1643,7 +1672,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, { tables: tableBills() });
   }
 
-  if (method === 'POST' && /^\/api\/manager\/tables\/T-\d{2}\/checkout$/.test(p)) {
+  if (method === 'POST' && /^\/api\/manager\/tables\/T-\d{2,4}\/checkout$/.test(p)) {
     const user = requirePermission(req, res, 'manager:billing:checkout');
     if (!user) return;
 
@@ -1757,6 +1786,54 @@ async function handleApi(req, res, url) {
 
   /* ADMIN STAFF CREATION */
 
+  if (method === 'GET' && p === '/api/admin/staff') {
+    const user = requirePermission(req, res, 'admin:staff:read');
+    if (!user) return;
+    if (dataMode === 'supabase' || authMode === 'supabase') {
+      const { data, error } = await supabase.from('staff_profiles')
+        .select('id, full_name, role, active').eq('restaurant_id', RESTAURANT_ID).order('created_at');
+      if (error) return send(res, 500, { error: 'staff_lookup_failed' });
+      return send(res, 200, { staff: data.map(p => ({ id: p.id, fullName: p.full_name, role: p.role, active: p.active })) });
+    }
+    return send(res, 200, { staff: demoUsers.map(({ id, fullName, role, active }) => ({ id, fullName, role, active })) });
+  }
+
+  if (method === 'PUT' && /^\/api\/admin\/staff\/[^/]+$/.test(p)) {
+    const user = requirePermission(req, res, 'admin:staff:write');
+    if (!user || !requireCsrf(req, res, req.staffSession)) return;
+    const id = p.split('/')[4];
+    const body = await readJson(req).catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return send(res, 422, { error: 'invalid_staff_account' });
+    const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : '';
+    const { role, active } = body;
+    if (!fullName || fullName.length > 120 || typeof active !== 'boolean' ||
+        !['waiter','kitchen','cashier','manager','admin'].includes(role)) {
+      return send(res, 422, { error: 'invalid_staff_account' });
+    }
+    if (id === user.id && (role !== user.role || !active)) {
+      return send(res, 403, { error: 'cannot_change_own_access' });
+    }
+    let updated;
+    if (dataMode === 'supabase' || authMode === 'supabase') {
+      const { data, error } = await supabase.from('staff_profiles').update({ full_name: fullName, role, active })
+        .eq('id', id).eq('restaurant_id', RESTAURANT_ID).select('id, full_name, role, active').maybeSingle();
+      if (error) return send(res, 500, { error: 'staff_update_failed' });
+      if (data) updated = { id: data.id, fullName: data.full_name, role: data.role, active: data.active };
+    } else {
+      const found = demoUsers.find(x => x.id === id);
+      if (found) {
+        if (found.role !== role || found.active !== active) {
+          for (const [sid, session] of sessions) if (session.user.id === id) sessions.delete(sid);
+        }
+        Object.assign(found, { fullName, role, active });
+        updated = { id, fullName, role, active };
+      }
+    }
+    if (!updated) return send(res, 404, { error: 'staff_not_found' });
+    audit(user, 'admin.staff.updated', id, { fullName, role, active });
+    return send(res, 200, { user: updated });
+  }
+
   if (method === 'POST' && p === '/api/admin/staff') {
     const user = requirePermission(req, res, 'admin:staff:write');
     if (!user) return;
@@ -1768,10 +1845,11 @@ async function handleApi(req, res, url) {
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const role = String(body.role || '');
+      const fullName = String(body.fullName || email.split('@')[0]).trim();
 
       if (
         !/^\S+@\S+\.\S+$/.test(email) ||
-        password.length < 12 ||
+        password.length < 12 || !fullName || fullName.length > 120 ||
         !['waiter', 'kitchen', 'cashier', 'manager', 'admin'].includes(role)
       ) {
         return send(res, 422, { error: 'invalid_staff_account' });
@@ -1791,7 +1869,7 @@ async function handleApi(req, res, url) {
         const { data: profile, error: profileError } = await supabase.from('staff_profiles').insert({
           id: createdAuth.user.id,
           restaurant_id: RESTAURANT_ID,
-          full_name: String(body.fullName || email.split('@')[0]).slice(0, 120),
+          full_name: fullName,
           role,
           active: true
         }).select('id, role').single();
@@ -1814,6 +1892,7 @@ async function handleApi(req, res, url) {
 
       if (!created) return send(res, 422, { error: 'invalid_staff_account' });
 
+      created.fullName = fullName;
       demoUsers.push(created);
       audit(user, 'admin.staff.created', created.id, { email, role });
 
@@ -1828,6 +1907,47 @@ async function handleApi(req, res, url) {
   }
 
   /* ADMIN MENU */
+
+  if (method === 'GET' && p === '/api/staff/tables') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!['waiter','manager','cashier','admin'].includes(user.role)) return send(res, 403, { error: 'forbidden' });
+    if (dataMode === 'supabase') {
+      const { data, error } = await supabase.from('restaurant_tables').select('id, table_number, zone, active')
+        .eq('restaurant_id', RESTAURANT_ID).eq('active', true).order('table_number');
+      if (error) return send(res, 500, { error: 'table_lookup_failed' });
+      return send(res, 200, { tables: data });
+    }
+    return send(res, 200, { tables: demoTables.filter(t => t.active).map(({ qr_secret, ...t }) => t) });
+  }
+
+  if (method === 'POST' && p === '/api/admin/tables') {
+    const user = requirePermission(req, res, 'admin:tables:write');
+    if (!user || !requireCsrf(req, res, req.staffSession)) return;
+    const body = await readJson(req).catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return send(res, 422, { error: 'invalid_table' });
+    const number = String(body.tableNumber || '').trim().replace(/^T-/i, '');
+    const zone = typeof body.zone === 'string' ? body.zone.trim() : '';
+    if (!/^\d{1,4}$/.test(number) || Number(number) < 1 || zone.length > 80) {
+      return send(res, 422, { error: 'invalid_table' });
+    }
+    const tableNumber = `T-${String(Number(number)).padStart(2, '0')}`;
+    const row = { table_number: tableNumber, zone, active: true, qr_secret: crypto.randomBytes(24).toString('hex') };
+    let created;
+    if (dataMode === 'supabase') {
+      const { data, error } = await supabase.from('restaurant_tables')
+        .insert({ ...row, restaurant_id: RESTAURANT_ID }).select('id, table_number, zone, active, qr_secret').single();
+      if (error) return send(res, error.code === '23505' ? 409 : 500,
+        { error: error.code === '23505' ? 'table_exists' : 'table_creation_failed' });
+      created = data;
+    } else {
+      if (demoTables.some(t => t.table_number === tableNumber)) return send(res, 409, { error: 'table_exists' });
+      created = { id: crypto.randomUUID(), ...row };
+      demoTables.push(created);
+    }
+    audit(user, 'admin.table.created', created.id, { tableNumber, zone });
+    return send(res, 201, { table: created });
+  }
 
   if (method === 'GET' && p === '/api/admin/tables') {
     const user = requirePermission(req, res, 'admin:tables:read');
@@ -1844,12 +1964,7 @@ async function handleApi(req, res, url) {
     }
 
     return send(res, 200, {
-      tables: ['T-01','T-02','T-03','T-04','T-05','T-06','T-07','T-08'].map(table => ({
-        table_number: table,
-        zone: Number(table.slice(2)) <= 4 ? 'Main room' : 'Terrace',
-        active: true,
-        qr_secret: null
-      }))
+      tables: demoTables
     });
   }
 
@@ -2068,6 +2183,23 @@ async function requestHandler(req, res) {
     `http://${req.headers.host || 'localhost'}`
   );
 
+  // Re-read access on every protected request; signed cookies must not retain an old role.
+  const protectedPage = ['/staff/dashboard','/kitchen','/manager','/cashier','/admin'].includes(url.pathname);
+  if (protectedPage || /^\/api\/(auth\/me|auth\/logout|admin|staff|kitchen|manager)(\/|$)/.test(url.pathname)) {
+    req.staffSessionChecked = true;
+    const sid = parseCookies(req).lumiere_sid;
+    const session = authMode === 'supabase' ? openSession(sid) : sessions.get(sid);
+    if (session && session.expiresAt > Date.now()) {
+      try {
+        const current = authMode === 'supabase' ? await databaseStaffProfile(session.user.id)
+          : demoUsers.find(u => u.id === session.user.id && u.active !== false);
+        if (current && current.role === session.user.role) {
+          req.staffSession = { ...session, user: { ...session.user, ...current, email: session.user.email } };
+        }
+      } catch (_) { return send(res, 503, { error: 'session_verification_failed' }); }
+    }
+  }
+
   if (url.pathname.startsWith('/api/')) {
     try {
       return await handleApi(req, res, url);
@@ -2093,10 +2225,7 @@ async function requestHandler(req, res) {
     '/cashier',
     '/admin'
   ].includes(url.pathname)) {
-    const sid = parseCookies(req).lumiere_sid;
-    const session = authMode === 'supabase'
-      ? openSession(sid)
-      : sid && sessions.get(sid);
+    const session = req.staffSession;
 
     if (!session || !roleCanAccessRoute(session.user.role, url.pathname)) {
       return res.writeHead(302, {

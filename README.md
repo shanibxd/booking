@@ -117,3 +117,14 @@ APP_ORIGIN=https://your-production-domain.example
 7. Admin → Tables loads the database QR secrets. Use **View QR** or **Copy link**. QR links include the table bearer secret and open a shared table dining session, so multiple orders stay on the correct running bill.
 
 Never commit `.env` or expose `SUPABASE_SERVICE_ROLE_KEY` in client-side code. The included `.gitignore` excludes local secrets and dependencies.
+
+## Team editing and table creation
+
+- **Admin → Team → Edit** changes a saved staff member's full name, role, and active access. The list comes from staff records. Existing sessions lose access after a role change or deactivation; staff must sign in again. Admins cannot change their own role or disable themselves.
+- **Admin → Tables → Add table** accepts a number from 1 to 9999 and an optional zone. Saving creates a unique QR secret and immediately opens the QR for viewing or downloading. Duplicate table numbers are rejected.
+- New tables appear in waiter ordering and cashier/manager bills on the next live refresh. Scanning the QR selects the created table, including table numbers above 99.
+- Use `DATA_MODE=supabase` and `AUTH_MODE=supabase` for durable records. Demo mode stores staff, tables, and QR secrets in memory only; they reset on server restart. Printed QR codes should come from the deployed Supabase-backed site, whose URL is accessible to guest phones.
+
+For an existing Supabase database, run `migrations/20261129_staff_access.sql` once in the SQL Editor. It adds protection against changing one's own access through direct database requests. New databases already include it in `schema.sql`; do not rerun the full schema on an existing database.
+
+Restart the Node server or redeploy after updating. `npm test` includes isolated HTTP tests for staff edits, access revocation, table creation, duplicate prevention, QR table identification, order/bill isolation, and Supabase API behavior using a local mock. Tests do not modify live restaurant data.
